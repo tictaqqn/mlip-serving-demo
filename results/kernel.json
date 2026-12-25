@@ -1,0 +1,27 @@
+{"cpu":"Intel(R) Xeon(R) Processor @ 2.10GHz","simd":"AVX-512","threads":1,"system":"Cu fcc 600K","sizes":[
+{"atoms":108,"rows":[
+ {"id":"naive","label":"式をそのまま書いた版","note":"FP64、近傍は総当たり、演算ごとに配列を作る","total":91.5596,"samples":209,"us":{"neighbor":1.44712,"geometry":0.577793,"filter":80.9246,"network":6.94499,"force":1.66511}},
+ {"id":"cells","label":"+ セルリスト","note":"近傍探索を O(N²) から O(N) に","total":86.6985,"samples":220,"us":{"neighbor":1.21126,"geometry":0.514527,"filter":76.5555,"network":6.80783,"force":1.60938}},
+ {"id":"fp32","label":"+ FP32","note":"座標とエネルギーの和は FP64 のまま","total":48.241,"samples":365,"us":{"neighbor":1.11485,"geometry":0.452274,"filter":42.0355,"network":3.41506,"force":1.22328}},
+ {"id":"fused","label":"+ 演算の融合とSIMD","note":"数十の演算を4つのパスに畳む。残る中間配列はフィルタだけ","total":10.2836,"samples":1546,"us":{"neighbor":0.848057,"geometry":0.127509,"filter":7.46704,"network":1.27917,"force":0.561775}},
+ {"id":"table","label":"+ フィルタの表引き","note":"距離の関数だったMLPを3次補間の表に","total":2.56673,"samples":5822,"us":{"neighbor":0.88951,"geometry":0.162378,"filter":0,"network":1.0066,"force":0.508239}},
+ {"id":"skin","label":"+ 近傍リストの使い回し","note":"0.5 Åの余白を持たせ、大きく動いたときだけ作り直す","total":1.72803,"samples":8721,"us":{"neighbor":0.0624402,"geometry":0.214866,"filter":0,"network":0.963705,"force":0.487021}}]},
+{"atoms":500,"rows":[
+ {"id":"naive","label":"式をそのまま書いた版","note":"FP64、近傍は総当たり、演算ごとに配列を作る","total":114.408,"samples":42,"us":{"neighbor":4.26293,"geometry":0.583941,"filter":97.1063,"network":9.17148,"force":3.28334}},
+ {"id":"cells","label":"+ セルリスト","note":"近傍探索を O(N²) から O(N) に","total":106.221,"samples":42,"us":{"neighbor":1.30774,"geometry":0.546291,"filter":92.4042,"network":8.80398,"force":3.15888}},
+ {"id":"fp32","label":"+ FP32","note":"座標とエネルギーの和は FP64 のまま","total":56.0525,"samples":66,"us":{"neighbor":1.26419,"geometry":0.454553,"filter":48.2242,"network":4.48084,"force":1.62872}},
+ {"id":"fused","label":"+ 演算の融合とSIMD","note":"数十の演算を4つのパスに畳む。残る中間配列はフィルタだけ","total":12.5275,"samples":213,"us":{"neighbor":1.22974,"geometry":0.151082,"filter":8.03813,"network":2.05182,"force":1.05677}},
+ {"id":"table","label":"+ フィルタの表引き","note":"距離の関数だったMLPを3次補間の表に","total":2.79404,"samples":808,"us":{"neighbor":1.12359,"geometry":0.154523,"filter":0,"network":0.999814,"force":0.516104}},
+ {"id":"skin","label":"+ 近傍リストの使い回し","note":"0.5 Åの余白を持たせ、大きく動いたときだけ作り直す","total":1.86076,"samples":1204,"us":{"neighbor":0.102223,"geometry":0.19874,"filter":0,"network":1.02789,"force":0.531902}}]},
+{"atoms":2048,"rows":[
+ {"id":"naive","label":"式をそのまま書いた版","note":"FP64、近傍は総当たり、演算ごとに配列を作る","total":161.954,"samples":14,"us":{"neighbor":21.073,"geometry":0.788855,"filter":121.707,"network":14.3565,"force":4.02879}},
+ {"id":"cells","label":"+ セルリスト","note":"近傍探索を O(N²) から O(N) に","total":148.046,"samples":14,"us":{"neighbor":1.58006,"geometry":0.835505,"filter":127.489,"network":14.1029,"force":4.03876}},
+ {"id":"fp32","label":"+ FP32","note":"座標とエネルギーの和は FP64 のまま","total":75.7048,"samples":14,"us":{"neighbor":1.46535,"geometry":0.56481,"filter":63.5154,"network":6.74848,"force":3.41076}},
+ {"id":"fused","label":"+ 演算の融合とSIMD","note":"数十の演算を4つのパスに畳む。残る中間配列はフィルタだけ","total":16.5152,"samples":20,"us":{"neighbor":1.40974,"geometry":0.202347,"filter":10.0818,"network":2.94049,"force":1.88091}},
+ {"id":"table","label":"+ フィルタの表引き","note":"距離の関数だったMLPを3次補間の表に","total":3.61384,"samples":70,"us":{"neighbor":1.42308,"geometry":0.216835,"filter":0,"network":1.27132,"force":0.702608}},
+ {"id":"skin","label":"+ 近傍リストの使い回し","note":"0.5 Åの余白を持たせ、大きく動いたときだけ作り直す","total":2.47098,"samples":98,"us":{"neighbor":0.119994,"geometry":0.277798,"filter":0,"network":1.34425,"force":0.728944}}]}],
+"precision":{"atoms":500,"rows":[
+ {"id":"f64","label":"FP64","note":"","total":4.29371,"samples":634,"us":{"neighbor":0.129497,"geometry":0.304977,"filter":0,"network":2.58107,"force":1.27816}},
+ {"id":"f32","label":"FP32","note":"","total":2.33473,"samples":1106,"us":{"neighbor":0.128884,"geometry":0.289439,"filter":0,"network":1.25795,"force":0.658455}},
+ {"id":"mixed","label":"FP16で保存、FP32で計算","note":"","total":3.45312,"samples":771,"us":{"neighbor":0.128111,"geometry":0.304496,"filter":0,"network":2.1427,"force":0.877813}},
+ {"id":"f16","label":"特徴量の計算もFP16","note":"","total":2.4653,"samples":1020,"us":{"neighbor":0.125476,"geometry":0.285323,"filter":0,"network":1.41615,"force":0.638351}}]}}

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>原子推論サーバの高速化デモ</title>
+<meta name="claude:search" content="原子シミュレーションの推論サーバを題材に、バッチの組み方で処理量がどう変わるかを左右に並べて動かして見る解説ページ。負荷、GPUの台数、固定費を変えて試せる。C++をWebAssemblyにした推論エンジンで原子が実際に動き、手元のGPUでの計測もできる。1台に載らない大きな系を空間で切り、複数のデバイスで分担する様子も3Dで見られる。機械学習原子間ポテンシャル (MLIP) の推論サービング、動的バッチ、continuous batching、空間分割の実験台。">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band" id="top">
+  <h1>原子シミュレーションの推論サーバを速くする</h1>
+  <p class="lead"><span>研究者が同時に分子動力学 (MD) を回し、1ステップごとに推論を1回頼んでくる。<span class="lr">左右</span><span class="ud">上下</span>で違うのはバッチの組み方だけ。粒子は1ステップ進むごとに少し回るので、回る速さが計算の進む速さになる。</span><span>Matlantisとは無関係の独立したデモ。ここで測った値も模擬の結果も、Matlantisの性能ではない。</span></p>
+</header>
+
+<template id="panel-body">
+  <div class="policy"></div><div class="count" hidden></div>
+  <p class="big"><b>–</b><span>ステップ/秒 (1人あたり)</span><strong class="ratio"></strong></p>
+  <canvas class="wall" aria-label="利用者ごとの原子シミュレーション"></canvas>
+  <canvas class="time" aria-label="GPUの時間の使い方"></canvas>
+  <div class="split" aria-hidden="true"><i class="work"></i><i class="fixed"></i><i class="lost"></i><i class="idle"></i></div>
+  <p class="key"><span style="--c:var(--work)">計算 <b class="v-work"></b></span><span style="--c:var(--fixed)">固定費 <b class="v-fixed"></b></span><span class="lost-label" style="--c:var(--bad)" hidden>メモリ不足 <b class="v-lost"></b></span><span style="--c:var(--tile)">空き <b class="v-idle"></b></span></p>
+  <dl class="facts"><div><dt>待ち時間 p50</dt><dd class="p50">–</dd></div><div><dt>待ち時間 p99</dt><dd class="p99">–</dd></div><div><dt>原子ステップ/秒</dt><dd class="atoms">–</dd></div><div><dt>1バッチ平均</dt><dd class="size">–</dd></div></dl>
+  <p class="note"></p>
+</template>
+
+<section class="band" id="live" hidden>
+  <h2>C++サーバにつながっている</h2>
+  <p class="quiet" id="live-info" role="status"></p>
+  <div class="bar">
+    <div><span class="cap">推論カーネル</span><div id="live-kernel"></div></div>
+    <div><span class="cap">近傍リスト</span><div id="live-neighbor"></div></div>
+    <div><span class="cap">デバイス</span><div id="live-device"></div></div>
+  </div>
+  <div style="margin-top:14px"><article class="panel" id="panel-live" aria-label="実サーバ"></article></div>
+  <p class="quiet" id="live-empty">依頼を待っている。別の端末で <code>build/loadgen --port 8080 --clients 32 --seconds 600</code> を動かすと、ここに利用者が並ぶ。</p>
+</section>
+
+<section class="band" id="stage" aria-label="バッチの組み方の比較">
+  <div class="bar">
+    <div><span class="cap">利用者の系</span><div id="mix"></div></div>
+    <div><span class="cap">GPU</span><div id="devices"></div></div>
+    <div><span class="cap">再生<span id="pace" role="status"></span></span><div id="speed"></div></div>
+    <button id="play" class="plain" type="button">止める</button>
+  </div>
+  <p id="stage-msg" role="status">C++のコアを読み込み中</p>
+  <div id="ab">
+    <article class="panel" id="panel-a" aria-label="左の設定"></article>
+    <article class="panel" id="panel-b" aria-label="右の設定"></article>
+  </div>
+  <details id="conds">
+    <summary>条件を変える</summary>
+    <div class="fields">
+      <div class="field"><label class="cap" for="sessions">利用者の数 <output id="sessions-out"></output></label><input type="range" id="sessions" min="4" max="64" step="4"></div>
+      <div class="field"><label class="cap" for="alpha">1バッチの固定費 <output id="alpha-out"></output></label><input type="range" id="alpha" min="0" max="100" step="1"></div>
+      <div class="field"><label class="cap" for="cost">1原子の計算時間 (結晶中) <output id="cost-out"></output></label><input type="range" id="cost" min="0" max="100" step="1"></div>
+      <div class="field"><label class="cap" for="gap">応答から次の依頼まで <output id="gap-out"></output></label><input type="range" id="gap" min="0" max="50" step="1"></div>
+      <div class="field"><label class="cap" for="mem">GPUメモリ (結晶換算) <output id="mem-out"></output></label><input type="range" id="mem" min="600" max="8000" step="100"></div>
+    </div>
+  </details>
+</section>
+<section class="band" id="methods">
+  <h2>バッチの組み方</h2>
+  <div class="cols four">
+    <div class="method"><h3>1件ずつ</h3><p>届いた順に1件ずつ計算する。GPUは1回動かすたびに、カーネルの起動や同期、転送で決まった時間を払う。55原子の粒子なら、計算より準備のほうが長い。</p></div>
+    <div class="method"><h3>件数で区切る</h3><p>決めた件数がそろうか、少し待ったら出す。簡単で、効果の大半はこれで出る。困るのは件数では中身の大きさが分からないこと。利用者を「大きい系だけ」にして16件や32件を選ぶと、GPUメモリに載らず割り直しになり、8件のときより遅くなる。</p></div>
+    <div class="method"><h3>計算量で区切る</h3><p>近傍の数から所要時間とメモリを見積もって詰める。メモリに余裕がある「混在」では、件数で区切るのと大差ない。差が出るのは大きい系が続いてメモリが厳しいときで、件数を調整しなくても割り直しが起きない。</p></div>
+    <div class="method"><h3>常駐させる</h3><p>MDのループごとサーバに預かる。1ステップ終わった系はそのまま次のバッチに入るので、通信の往復を待たない。効くのは小さい系で、「小さい系だけ」なら計算量で区切るときの1.5倍進む。終わった人が抜け、新しい人が途中から入れる。LLM推論の continuous batching と同じ考え方になる。</p></div>
+  </div>
+  <div class="cols">
+    <div class="stack">
+      <h3>何組に分けるか</h3>
+      <p>MDは応答が返るまで次を頼まないので、GPUが2台以上あるときは、入るだけ詰めるのが最善にならない。全員を1バッチに入れると、残りのGPUに回す仕事がなくなる。利用者を n 組に分けたとき、1人が1ステップ進むのにかかる時間はおよそ次の式になる。</p>
+      <pre>C(n) = max( a + W/n + g ,  (n·a + W) / G )</pre>
+      <p class="quiet">a は1バッチの固定費、W は全員ぶんの計算時間、g は応答してから次の依頼が届くまでの間隔、G はGPUの台数。前の項は自分の組が一巡する時間で、n を増やすと縮む。後ろの項はGPUの処理能力で決まる時間で、n を増やすと伸びる。a と W と g は運転中に測れるので、大きいほうの値が一番小さくなる n を選ぶ。</p>
+    </div>
+    <div class="stack">
+      <h3>本物と模擬の境目</h3>
+      <p>スケジューラと原子の動きは本物で、C++で書いたものをWebAssemblyにしてこのページの中で動かしている。推論が1回終わるたびに、ニューラルネットが出した力で実際に1ステップ進む。</p>
+      <p>模擬なのは、GPUの所要時間、応答から次の依頼までの間隔、メモリが足りないときの割り直し。GPUの所要時間は「固定費 + 近傍の数 × 係数」の式で作った。既定の固定費10 msと、結晶中の1原子30 µsは仮の値で、近傍の少ない粒子ではこれより短くなる。後者は、<a href="https://arxiv.org/abs/2611.23873">PFP v9の論文</a>にあるA100 1枚での値 (割り算すると33〜39 µs) と同じ程度に置いた。系を小さくしている分、メモリの上限も縮めてある。</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="split">
+  <h2>1台に載らない系の分割</h2>
+  <p class="lead"><span>小さい系はまとめ、大きすぎる系は逆に切り分ける。空間を区画に切り、1区画を1台が受け持って同時に計算する。</span><span>原子の計算は本物で、C++で書いた分割のコードをこのページの中で動かしている。所要時間は、全部の台が同時に動いた場合を式で計算したもの。</span></p>
+  <div class="bar">
+    <div><span class="cap">デバイス</span><div id="big-zones"></div></div>
+    <div><span class="cap">隣の区画の計算結果をもらう時期</span><div id="big-halo"></div></div>
+  </div>
+  <p class="note">モデルは隣の原子の情報を2段たどってエネルギーを出し、逆にたどって力を出す。計算は4つのパスに分かれ、切れ目のたびに隣の区画の計算結果が要る。<br>座標 → パス1 → 1段目の特徴 → パス2 → 2段目の勾配 → パス3 → 1段目の勾配 → パス4 → 力</p>
+  <div id="split-stage">
+    <div class="view"><canvas id="big" aria-label="区画に切った原子の系"></canvas><div id="big-labels" aria-hidden="true"></div></div>
+    <div class="side">
+      <p class="big"><b id="big-speed">–</b></p><p class="quiet" id="big-what"></p><p class="quiet" id="big-ms"></p>
+      <dl class="facts"><div><dt>並列の効率</dt><dd id="big-eff">–</dd></div><div><dt>1台の原子と写し</dt><dd id="big-hold">–</dd></div><div><dt>受け渡す量</dt><dd id="big-moved">–</dd></div><div><dt>分割前との力の差</dt><dd id="big-diff">–</dd></div></dl>
+    </div>
+  </div>
+  <p id="big-msg" class="quiet" role="status"></p>
+  <p class="note" id="big-note"></p>
+  <div id="big-bars"><div id="big-head" aria-hidden="true" hidden><span></span></div><canvas id="big-time" aria-label="1ステップの中での各デバイスの動き"></canvas></div>
+  <p class="key" id="big-key"></p>
+  <p class="note" id="big-cond"></p>
+  <details>
+    <summary>条件を変える</summary>
+    <div class="bar">
+      <div><span class="cap">系</span><div id="big-scene"></div></div>
+      <div id="big-cut-box"><span class="cap">切り方</span><div id="big-cut"></div></div>
+      <div><span class="cap">モデル</span><div id="big-model"></div></div>
+    </div>
+  </details>
+  <div class="cols">
+    <div class="stack"><h3>のりしろの厚さ</h3><p>この推論は4つのパスに分かれていて、切れ目は隣の原子の計算結果を読む直前にある。1つのパスが読むのは5 Å (カットオフ) 以内の原子だけなので、隣の区画から借りる写し (のりしろ) も、その幅だけでいい。中身は、パスが終わるたびに持ち主からもらう。<a href="https://arxiv.org/abs/2402.03789">SevenNet</a>など、いまの実装の多くがこの方式をとっている。「もらわない」を選ぶと、のりしろをカットオフの2倍まで厚くして、写しの分まで自分で計算する。やり取りは減るが、同じ原子を何台もが計算することになる。</p></div>
+    <div class="stack"><h3>計算と受け渡しの重ね合わせ</h3><p>パス1〜3は、隣が結果を待っている境目の原子から先に計算する。その結果は、残りの原子を計算しているあいだに届く。重いモデルでは受け渡しがもともと短いので、差は小さい。「条件を変える」で軽いモデルにすると効いてくる。<a href="https://arxiv.org/abs/2612.15932">TurboMACE</a> (プレプリント) も同じ工夫をしている。</p></div>
+    <div class="stack"><h3>台数で変わらない答え</h3><p>実数の和は、足す順番で最後の桁が変わる。そこで近傍を全体の番号順に並べ、どの原子の力も、持ち主の1台だけで足す。何台に分けても、力は1ビットも変わらない。その代わり、勾配や力を持ち主へ送り返して足す普通のやり方に比べて、送る量がこのモデルで4割多い。「もらわない」だけは順番をそろえていないので、最後の桁が変わる。</p></div>
+  </div>
+  <div class="cols">
+    <div class="stack"><h3>CPUでの実測</h3><p id="split-text"></p><div id="split-key"></div><div id="split-chart"></div><p class="quiet" id="split-src"></p></div>
+    <div class="stack"><h3>サーバでの扱い</h3><p>実サーバは、1台に載らない系が届くと全部のデバイスを集め、1区画ずつ受け持たせる。何ステップか進めたら、長くても同じ時間だけ小さい系のバッチを回し、これを交代で続ける。集まるまでのあいだ、先に着いたデバイスは手が空く。待つのは長くても1バッチ分なので、いまのところ簡単なやり方のままにしてある。</p></div>
+  </div>
+  <details><summary>数値の表</summary><div id="split-table"></div><p class="quiet" style="margin-top:8px">「待ち」の大半は、一番遅いコアをほかのコアが待つ時間で、受け渡しを省いた測定にも入っている。</p></details>
+</section>
+
+<section class="band" id="kernel">
+  <h2>1回の推論の高速化</h2>
+  <p class="lead"><span>同じ重みのモデルで、エネルギーと全原子の力を1回求めるのにかかる時間。上から順に、手を1つずつ足している。</span></p>
+  <div class="bar"><div><span class="cap">銅の結晶の大きさ</span><div id="ladder-size"></div></div></div>
+  <div id="ladder-key"></div>
+  <div id="ladder"></div>
+  <p class="quiet" id="ladder-src" style="margin-top:12px"></p>
+  <div class="cols">
+    <div class="stack"><h3>フィルタの表引き</h3><p>素直な版では、時間のほとんどが「原子間の距離からフィルタを作る小さなMLP」に消えていた。入力は距離1つだけなので、先に表にして補間すれば済む。<a href="https://arxiv.org/abs/2107.02103">DP Compress</a> や <a href="https://arxiv.org/abs/2611.31865">JET-MLIPs</a> が使っているのと同じ手で、力は補間した曲線の微分から出すので、エネルギーと矛盾しない。</p></div>
+    <div class="stack"><h3>残る近傍探索</h3><p>表引きまで済ませると、500原子では時間の4割が近傍リスト作りになる。そこで0.5 Åの余白を持たせておき、どれかの原子が余白の半分より動いたときだけ作り直す。半分にするのは、2つの原子が互いに近づく場合があるから。</p></div>
+    <div class="stack"><h3>このブラウザでの速さ</h3><p>同じC++をWebAssemblyで動かして測る。SIMDの幅はAVX-512の1/4。端末のCPUしだいで、上の表より速いことも遅いこともある。</p><button id="bench-run" type="button">このブラウザで測る</button><p id="bench-out" role="status"></p></div>
+  </div>
+  <details><summary>数値の表</summary><div id="ladder-table"></div></details>
+</section>
+
+<section class="band" id="gpu">
+  <h2>手元のGPUでの計測</h2>
+  <p class="lead"><span>同じモデルをWebGPUのシェーダでも書いた。いま見ている端末のGPUで、55原子の白金粒子を1個ずつ計算した場合と、まとめて計算した場合を比べる。数秒かかる。</span></p>
+  <div class="bar"><button id="gpu-run" type="button">このGPUで測る</button><button id="gpu-adopt" type="button" class="plain" hidden>測った値を一番上の比較に使う</button></div>
+  <p id="gpu-msg" role="status" class="quiet" style="margin-top:12px"></p>
+  <div class="figures" id="gpu-fig"></div>
+  <div id="gpu-chart" style="margin-top:18px"></div>
+</section>
+
+<section class="band" id="cuda">
+  <h2>CUDA版</h2>
+  <p class="lead"><span>サーバには、NVIDIAのGPUで動く版もある。近傍探索も、MDの積分も、GPUの中で済ませる。</span><span>このデモを作った環境にはGPUがなく、実機では動かしていない。GPU向けの中間コード (PTX) をCPUで解釈実行して、答えが合うことを確かめた。競合も見つかっていない。</span></p>
+  <div class="cols">
+    <div class="stack">
+      <h3>1ワープに1原子</h3>
+      <p>GPUは32スレッドを1組 (ワープ) にして、同じ命令を同時に実行する。特徴量も32次元なので、1原子を1ワープに任せ、1スレッドが特徴量を1つずつ受け持つことにした。どのスレッドも同じ近傍を見るので、読む行が1本にまとまる。</p>
+      <p>1スレッドに1原子を任せると、32スレッドが別々の近傍を見に行く。読む量は同じでも、行に触る回数が増える。WebGPUでワープに当たるのはsubgroupだが、使えない環境があり、幅もGPUによって違う。そこで上のWebGPU版はこちらで書いた。</p>
+    </div>
+    <div class="stack">
+      <h3>FP64を使わない工夫</h3>
+      <p>GeForceのFP64は、FP32の1/32から1/64の速さしか出ない。そこで座標は、箱の1辺を2の32乗等分した整数で持つ。引き算が桁あふれすると、ちょうど箱の反対側から測ったことになるので、一番近い周期像との差がそのまま出る。</p>
+      <p>エネルギーの和も整数で取る。整数の和は順番によらないので、誰と同じバッチに入っても、結果は1ビットも変わらない。</p>
+    </div>
+  </div>
+  <h3 style="margin-top:26px">近傍1つのメッセージで触るキャッシュ行 (延べ)</h3>
+  <div class="cols" id="lines" style="margin-top:10px"></div>
+  <h3 style="margin-top:26px">実機での測り方</h3>
+  <p>配布しているソースのフォルダで次を実行する。上が答え合わせ、下が計測。<code>./run_demo.sh --cuda</code> なら、この画面で本物のGPUのバッチが見える。</p>
+  <pre>make test-cuda
+make bench-cuda</pre>
+  <p class="quiet" id="cuda-msg" style="margin-top:12px">実機の測定値はまだない。計測すると、手元の画面ではここに図が出る。</p>
+  <div class="figures" id="cuda-fig"></div>
+  <div id="cuda-chart" style="margin-top:18px"></div>
+</section>
+
+<section class="band" id="check">
+  <h2>精度の確認</h2>
+  <p class="lead"><span>熱浴を切ったMDでは、全エネルギーが変わらないはず。速くした版で256原子の銅を50 ps動かし、ずれを見た。</span></p>
+  <div id="nve-key"></div>
+  <div id="nve" style="margin-top:12px"></div>
+  <div id="nve-table" style="margin-top:14px"></div>
+  <p class="quiet" style="margin-top:8px">図は0.2 psごとの値。表の「最大のずれ」は全ステップから取っているので、図の山より大きいことがある。</p>
+  <div class="cols">
+    <div class="stack"><h3>FP16の損得</h3><p>計算をFP32にし、座標とエネルギーの和だけFP64に残した版は、FP64と見分けがつかない。FP16を混ぜると、最大のずれがFP32の25倍から34倍になる。しかもこのCPUでは速くならなかった。特徴量の計算までFP16にした版 (距離と力の和はFP32) でも、1原子あたりの時間はFP32の1.06倍。</p></div>
+    <div class="stack"><h3>保存則では見えない誤差</h3><p>表を1/16に粗くした版は、エネルギーのずれが0.05 meV/原子に収まっているのに、力は0.07 eV/Åも違う。力が、粗い表から作ったエネルギーの正しい微分になっているため、元のモデルとは少し違う物質を正確に解いてしまう。保存則だけ見ていると気づかないので、基準の実装と力を直接比べる検査も要る。</p></div>
+  </div>
+</section>
+
+<section class="band" id="server">
+  <h2>C++サーバの実測</h2>
+  <p class="lead"><span>こちらは模擬を使わない。HTTPで依頼を受ける推論サーバを動かし、同じマシンから32人ぶんのMDクライアントをつないだ。</span></p>
+  <h3 style="margin-top:22px">1コアに1件ずつ</h3>
+  <p>CPUで動かすなら、この割り当てが一番速い。コアは1件で使い切れるので、まとめる理由がない。</p>
+  <div id="srv-core"></div>
+  <h3 style="margin-top:26px">3スレッドで1バッチを分担</h3>
+  <p>GPUのように、全部の演算器で同じ計算を一斉に回すデバイスのまね。1件ずつだと待ち合わせの割合が大きく、まとめると取り戻せる。それでもCPUでは、1コアに1件ずつの構成に届かない。</p>
+  <div id="srv-shared"></div>
+  <p class="quiet" id="srv-src" style="margin-top:12px"></p>
+  <div class="cols">
+    <div class="stack"><h3>レーン数とバッチの大きさ</h3><p>1台のデバイスを4レーンで動かすと、55原子の粒子1個では待ち合わせのほうが目立つ。16個まとめると、処理量は1.6倍になった。</p><div id="lanes-key"></div><div id="lanes"></div></div>
+    <div class="stack"><h3>シミュレータの答え合わせ</h3><p>実サーバに、一番上の比較と同じGPU 2台 (固定費10 ms、1辺625 ns) のまねをさせ、応答から次の依頼まで7 ms空けて、32人を流した。数字は1人あたりのステップ/秒。GPUの時間はどちらも同じ式で作っているので、確かめられたのは順番待ちの計算のほうだけ。実サーバのほうが1〜9%遅く、方式の順番は同じだった。</p><div id="srv-gpu"></div></div>
+  </div>
+  <details><summary>数値の表</summary><div id="srv-table"></div></details>
+</section>
+
+<section class="band" id="next">
+  <h2>本番に持っていくなら</h2>
+  <p class="lead"><span>推論エンジンとスケジューラはC++でいい。1バッチが数ミリ秒から数十ミリ秒の世界では、待つか出すかの判断もメモリの置き方も自分で握りたい。逆に、学習や受付までC++にする理由はない。</span></p>
+  <div class="scroll" style="margin-top:16px"><table class="stackt" id="map">
+    <thead><tr><th>部分</th><th>このデモ</th><th>実サービスなら</th></tr></thead>
+    <tbody>
+      <tr><td>学習</td><td>Python + JAX。教師は解析的な多体ポテンシャル</td><td>Python + PyTorch。教師はDFT</td></tr>
+      <tr><td>推論カーネル</td><td>C++のSIMD、CUDA、WebGPUのシェーダ</td><td>CUDA C++か、推論用のコンパイラ。PFPの推論は<a href="https://arxiv.org/abs/2603.11063">自社エンジンのPFVM</a>で動いていると論文にある</td></tr>
+      <tr><td>スケジューラ</td><td>C++。GPUを握るプロセスの中に置く</td><td>同じ。C++でもRustでもいいが、GPUの空きをすぐ知れる場所に置く</td></tr>
+      <tr><td>受付とキュー</td><td>C++で書いた小さなHTTPサーバ</td><td>GoとgRPCなど。認証、課金、再試行はここで受け持つ</td></tr>
+      <tr><td>大きすぎる系</td><td>空間で区画に切り、CPUの数スレッドずつで分担する。CUDA版はまだ対応していない</td><td>同じ切り方を複数のGPUで。写しの中身は、GPUからGPUへ直接送る</td></tr>
+      <tr><td>公平さ</td><td>一番古い依頼を必ず次のバッチに入れる</td><td>利用者ごとの割り当て量で重みをつける</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<footer class="band stack">
+  <h2>出典</h2>
+  <ul id="refs">
+    <li><a href="https://arxiv.org/abs/2508.06628">TorchSim</a>: 多数の系を1枚のGPUでまとめて進めるMDエンジン。カットオフ型のモデルでは、バッチに載る量を原子数 × 数密度 (近傍の数に比例) で見積もる</li>
+    <li><a href="https://github.com/facebookresearch/fairchem/blob/fairchem_core-2.27.0/packages/fairchem-core/src/fairchem/core/components/batch_server.py">fairchem-core</a>: 同時に来た推論依頼をまとめるサーバ。バッチの大きさは原子数で数える</li>
+    <li><a href="https://arxiv.org/abs/2611.33538">ILMlip</a> (プレプリント): 96原子のMD 64本を1回の呼び出しにまとめ、別々のプロセスで動かした場合の22.5 msを4.0 msに縮めた (B200)</li>
+    <li><a href="https://arxiv.org/abs/2107.02103">DP Compress</a>、<a href="https://arxiv.org/abs/2611.31865">JET-MLIPs</a>: 距離だけの関数を表にする高速化。1ワープに1原子、1スレッドに特徴量1つという割り当ても、JET-MLIPsと同じ</li>
+    <li><a href="https://github.com/deepmodeling/deepmd-kit/blob/master/source/lmp/compact_canonical_graph_kokkos.h">DeePMD-kit</a>: 座標を32ビットの整数で持ち、桁あふれを使って差を取るやり方</li>
+    <li><a href="https://github.com/openmm/openmm/blob/master/platforms/cuda/src/kernels/common.cu">OpenMM</a>: 固定小数点で足して、順番によらない和にするやり方</li>
+    <li><a href="https://arxiv.org/abs/2510.23064v3">LightPFP</a>: 手書きの逆伝播と、近傍ごとに必要な係数を連続して並べたスプライン</li>
+    <li><a href="https://arxiv.org/abs/2402.03789">SevenNet</a>: 1つの大きな系の空間分割。のりしろをカットオフ1つ分に抑え、段ごとに特徴と勾配を受け渡す</li>
+    <li><a href="https://arxiv.org/abs/2506.04055">chemtrain-deploy</a>: のりしろを「段数 × カットオフ」まで厚くして、途中の受け渡しをなくす方式。余分な計算の見積もり式もある</li>
+    <li><a href="https://arxiv.org/abs/2612.15932">TurboMACE</a> (プレプリント): 受け渡しのあいだに区画の内側を計算する。30 GPUでの並列の効率は、666万原子で98.7%、34万原子では46%</li>
+    <li><a href="https://github.com/lammps/lammps/blob/develop/doc/src/balance.rst">LAMMPSのbalance</a>: 一番長い向きで2つに切ることを繰り返し、重みを等分する切り方</li>
+    <li><a href="https://arxiv.org/abs/2309.06180">vLLM</a>: LLMの推論サーバ。反復ごとに依頼を入れ替えるスケジューリング (Orca, OSDI 2022) に、メモリ管理を足したもの</li>
+    <li><a href="https://arxiv.org/abs/1806.06291">Rafii-Tabar and Mansoori</a>: 教師ポテンシャルの元にしたSutton-Chen型の式と係数。5 Åで打ち切り、係数を合わせ直して使った</li>
+  </ul>
+  <p class="quiet">MatlantisとPFPは、それぞれの権利者の製品名。このデモは、Matlantisの内部構成を再現したものではない。</p>
+</footer>
+<script>
+  // ファイルを直接開くと、ブラウザがモジュールの読み込みを止めてしまう
+  if (location.protocol === 'file:') document.getElementById('stage-msg').textContent = 'このファイルは直接開くと動かない。フォルダの中で python3 -m http.server -d web 8000 を実行し、http://localhost:8000 を開く。';
+</script>
+<script type="module" src="app.js" onerror="if (location.protocol !== 'file:') document.getElementById('stage-msg').textContent = '画面のプログラムを読み込めなかった。再読み込みすると直ることがある。'"></script>
+</body>
+</html>

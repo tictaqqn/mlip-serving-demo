@@ -1,0 +1,125 @@
+{
+ "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+ "cores": 4,
+ "threads": 3,
+ "clients": 32,
+ "atoms": 2385,
+ "seconds": 4.0,
+ "rounds": 3,
+ "percore": [
+  {
+   "id": "naive",
+   "label": "何もしない",
+   "note": "式をそのまま書いた推論、JSON",
+   "atom_steps_per_s": 47138.47,
+   "steps_per_s_per_client": 25.003,
+   "p50_ms": 38.266,
+   "p99_ms": 85.674,
+   "mean_batch": 1
+  },
+  {
+   "id": "kernel",
+   "label": "+ 推論の高速化",
+   "note": "表引き、SIMD、近傍リストの使い回し",
+   "atom_steps_per_s": 985537.789,
+   "steps_per_s_per_client": 480.954,
+   "p50_ms": 1.934,
+   "p99_ms": 4.329,
+   "mean_batch": 1
+  },
+  {
+   "id": "binary",
+   "label": "+ バイナリ通信",
+   "note": "座標と力をテキストにしない",
+   "atom_steps_per_s": 1680573.782,
+   "steps_per_s_per_client": 847.596,
+   "p50_ms": 1.108,
+   "p99_ms": 2.407,
+   "mean_batch": 1
+  }
+ ],
+ "shared": [
+  {
+   "id": "fifo",
+   "label": "1件ずつ",
+   "note": "",
+   "atom_steps_per_s": 912812.248,
+   "steps_per_s_per_client": 383.047,
+   "p50_ms": 2.36,
+   "p99_ms": 6.775,
+   "mean_batch": 1
+  },
+  {
+   "id": "cost",
+   "label": "計算量でまとめる",
+   "note": "",
+   "atom_steps_per_s": 1205372.752,
+   "steps_per_s_per_client": 506.143,
+   "p50_ms": 1.84,
+   "p99_ms": 3.62,
+   "mean_batch": 15.955
+  },
+  {
+   "id": "resident",
+   "label": "まとめて常駐",
+   "note": "MDをサーバ側で50ステップずつ回す",
+   "atom_steps_per_s": 1222523.403,
+   "steps_per_s_per_client": 512.663,
+   "p50_ms": 1.91168,
+   "p99_ms": null,
+   "mean_batch": 31.772
+  }
+ ],
+ "gpu": {
+  "alpha_ms": 10,
+  "ns_per_edge": 625,
+  "gap_ms": 7,
+  "devices": 2,
+  "rows": [
+   {
+    "id": "fifo",
+    "label": "1件ずつ",
+    "note": "",
+    "atom_steps_per_s": 12508.37,
+    "steps_per_s_per_client": 5.328,
+    "p50_ms": 178.908,
+    "p99_ms": 191.814,
+    "mean_batch": 1,
+    "simulated": 5.4
+   },
+   {
+    "id": "count",
+    "label": "件数 16",
+    "note": "",
+    "atom_steps_per_s": 52000.378,
+    "steps_per_s_per_client": 21.74,
+    "p50_ms": 40.62,
+    "p99_ms": 44.426,
+    "mean_batch": 8.47,
+    "simulated": 23.8
+   },
+   {
+    "id": "cost",
+    "label": "計算量",
+    "note": "",
+    "atom_steps_per_s": 56233.471,
+    "steps_per_s_per_client": 23.771,
+    "p50_ms": 32.961,
+    "p99_ms": 51.067,
+    "mean_batch": 10.721,
+    "simulated": 24.4
+   },
+   {
+    "id": "resident",
+    "label": "常駐",
+    "note": "",
+    "atom_steps_per_s": 64576.43,
+    "steps_per_s_per_client": 26.901,
+    "p50_ms": 38.58942,
+    "p99_ms": null,
+    "mean_batch": 15.598,
+    "simulated": 28.4
+   }
+  ]
+ }
+}
